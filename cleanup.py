@@ -211,7 +211,7 @@ def delete_candidate(original, current_keep_ids):
 
 
 def print_plan(keep, deletable, skipped, total, repository_count):
-    print("\\n========== GLOBAL CLEANUP PLAN ==========")
+    print("\n========== GLOBAL CLEANUP PLAN ==========")
     print(f"Repositories scanned: {repository_count}")
     print(f"Workflow runs discovered: {total}")
     print(f"Runs to retain globally: {len(keep)}")
@@ -227,7 +227,7 @@ def print_plan(keep, deletable, skipped, total, repository_count):
         print(f"  SKIP  {run['repository']} #{run['id']} | {run['status']} | {run['name']}")
     if len(skipped) > MAX_REPORT_ITEMS:
         print(f"  ... {len(skipped) - MAX_REPORT_ITEMS} additional skipped runs omitted from log.")
-    print("=========================================\\n", flush=True)
+    print("=========================================\n", flush=True)
 
 
 def main():
@@ -293,16 +293,29 @@ def main():
                 chunk,
             ))
 
+        chunk_deleted = 0
+        chunk_skipped = 0
+        skip_samples = []
         for outcome, message in results:
-            print(message, flush=True)
             if outcome == "deleted":
                 deleted += 1
+                chunk_deleted += 1
             else:
                 skipped_changed += 1
+                chunk_skipped += 1
+                if len(skip_samples) < 5:
+                    skip_samples.append(message)
             processed += 1
+        print(
+            f"[DELETE PROGRESS] {processed}/{len(batch)} candidates processed; "
+            f"{chunk_deleted} deleted, {chunk_skipped} skipped in this chunk.",
+            flush=True,
+        )
+        for message in skip_samples:
+            print(message, flush=True)
 
     incomplete = batch_is_incomplete(total_candidates, processed)
-    print("\\n========== RESULT ==========")
+    print("\n========== RESULT ==========")
     print(f"Deleted workflow runs: {deleted}")
     print(f"Skipped after recheck: {skipped_changed}")
     print(f"Candidates processed: {processed}/{total_candidates}")
