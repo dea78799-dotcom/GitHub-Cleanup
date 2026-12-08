@@ -213,7 +213,6 @@ def main():
     print("[SAFETY] Taking a second global snapshot before deletion.", flush=True)
     fresh_runs = list_all_runs(repositories)
     fresh_keep, fresh_deletable, fresh_skipped = build_plan(fresh_runs)
-    fresh_keep_ids = {(r["repository"], r["id"]) for r in fresh_keep}
     print_plan(fresh_keep, fresh_deletable, fresh_skipped, len(fresh_runs), len(repositories))
 
     deleted = 0
@@ -221,8 +220,8 @@ def main():
     for index, original in enumerate(fresh_deletable):
         # Bound API usage: 1,000 deletions require at most about 2,000
         # per-run requests, leaving room for scans and keep-set refreshes.
-        if deleted >= DELETE_BATCH_SIZE:
-            print(f"[BATCH LIMIT] Reached {DELETE_BATCH_SIZE} deletions. Re-run after reviewing the next Dry Run.")
+        if index >= DELETE_BATCH_SIZE:
+            print(f"[BATCH LIMIT] Processed {DELETE_BATCH_SIZE} candidates. Re-run after reviewing the next Dry Run.")
             break
 
         # Refresh the global top-five set every 100 candidates. The newest
@@ -261,7 +260,7 @@ def main():
     print("\n========== RESULT ==========")
     print(f"Deleted workflow runs: {deleted}")
     print(f"Skipped after recheck: {skipped_changed}")
-    if deleted >= DELETE_BATCH_SIZE:
+    if len(fresh_deletable) > DELETE_BATCH_SIZE:
         print("More candidates may remain. Run a new Dry Run, then start another confirmed Delete batch.")
     print("Actions Cache endpoints were not called.")
     print("Repository files, commits, branches, releases, secrets, variables, and security settings were not modified.")
