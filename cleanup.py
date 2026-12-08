@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 import os
 import sys
@@ -18,7 +19,9 @@ KEEP_COUNT = 5
 PAGE_SIZE = 100
 DELETE_BATCH_SIZE = 1000
 RECHECK_EVERY = 100
-MAX_DELETE_WORKERS = 5
+MAX_SCAN_WORKERS = 8
+MAX_DELETE_WORKERS = 10
+MAX_REPORT_ITEMS = 20
 CONFIRM_PHRASE = "DELETE_OLD_RUNS"
 
 
@@ -102,39 +105,53 @@ def list_owned_repositories():
     return sorted(set(repositories), key=str.lower)
 
 
+def scan_repository(repository):
+    started = time.monotonic()
+    print(f"[SCAN] Starting {repository}", flush=True)
+    query = urlencode({"per_page": PAGE_SIZE})
+    runs = paginated_array(
+        lambda page: f"/repos/{repository}/actions/runs?{query}&page={page}",
+        "workflow_runs",
+    )
+    normalized = []
+    for run in runs:
+        created_at = run.get("created_at")
+        run_id = run.get("id")
+        if not created_at or not run_id:
+            raise GitHubAPIError(f"Run record missing id/created_at in {repository}.")
+        normalized.append({
+            "id": int(run_id),
+            "repository": repository,
+            "created_at": created_at,
+            "status": run.get("status", ""),
+            "name": run.get("name") or run.get("display_title") or "Unnamed workflow",
+            "html_url": run.get("html_url", ""),
+        })
+    elapsed = time.monotonic() - started
+    print(
+        f"[SCAN DONE] {repository}: {len(normalized)} runs in {elapsed:.1f}s",
+        flush=True,
+    )
+    return normalized
+
+
 def list_all_runs(repositories):
     all_runs = []
-    for index, repository in enumerate(repositories, start=1):
-        print(f"[SCAN] {index}/{len(repositories)} {repository}", flush=True)
-        query = urlencode({"per_page": PAGE_SIZE})
-        runs = paginated_array(
-            lambda page, repo=repository: f"/repos/{repo}/actions/runs?{query}&page={page}",
-            "workflow_runs",
-        )
-        for run in runs:
-            created_at = run.get("created_at")
-            run_id = run.get("id")
-            if not created_at or not run_id:
-                raise GitHubAPIError(f"Run record missing id/created_at in {repository}.")
-            all_runs.append({
-                "id": int(run_id),
-                "repository": repository,
-                "created_at": created_at,
-                "status": run.get("status", ""),
-                "name": run.get("name") or run.get("display_title") or "Unnamed workflow",
-                "html_url": run.get("html_url", ""),
-            })
+    with ThreadPoolExecutor(max_workers=MAX_SCAN_WORKERS) as executor:
+        for repository_runs in executor.map(scan_repository, repositories):
+            all_runs.extend(repository_runs)
     return all_runs
 
 
 def list_recent_runs(repositories):
-    """Fetch the newest 100 runs per repository for inexpensive global keep-set checks."""
-    recent = []
+    """Fetch newest 100 runs per repository concurrently for global keep-set checks."""
     query = urlencode({"per_page": PAGE_SIZE, "page": 1})
-    for repository in repositories:
+
+    def fetch_repository(repository):
         payload = api_request(f"/repos/{repository}/actions/runs?{query}")
         if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
             raise GitHubAPIError(f"Unexpected response while refreshing recent runs for {repository}.")
+        recent = []
         for run in payload["workflow_runs"]:
             if not run.get("created_at") or not run.get("id"):
                 raise GitHubAPIError(f"Recent run record missing id/created_at in {repository}.")
@@ -146,6 +163,12 @@ def list_recent_runs(repositories):
                 "name": run.get("name") or run.get("display_title") or "Unnamed workflow",
                 "html_url": run.get("html_url", ""),
             })
+        return recent
+
+    recent = []
+    with ThreadPoolExecutor(max_workers=MAX_SCAN_WORKERS) as executor:
+        for repository_runs in executor.map(fetch_repository, repositories):
+            recent.extend(repository_runs)
     return recent
 
 
@@ -188,19 +211,23 @@ def delete_candidate(original, current_keep_ids):
 
 
 def print_plan(keep, deletable, skipped, total, repository_count):
-    print("\n========== GLOBAL CLEANUP PLAN ==========")
+    print("\\n========== GLOBAL CLEANUP PLAN ==========")
     print(f"Repositories scanned: {repository_count}")
     print(f"Workflow runs discovered: {total}")
     print(f"Runs to retain globally: {len(keep)}")
     for run in keep:
         print(f"  KEEP  {run['repository']} #{run['id']} | {run['created_at']} | {run['status']} | {run['name']}")
     print(f"Completed runs eligible for deletion: {len(deletable)}")
-    for run in deletable:
+    for run in deletable[:MAX_REPORT_ITEMS]:
         print(f"  DELETE-CANDIDATE  {run['repository']} #{run['id']} | {run['created_at']} | {run['name']}")
+    if len(deletable) > MAX_REPORT_ITEMS:
+        print(f"  ... {len(deletable) - MAX_REPORT_ITEMS} additional candidates omitted from log.")
     print(f"Older non-completed runs safely skipped: {len(skipped)}")
-    for run in skipped:
+    for run in skipped[:MAX_REPORT_ITEMS]:
         print(f"  SKIP  {run['repository']} #{run['id']} | {run['status']} | {run['name']}")
-    print("=========================================\n", flush=True)
+    if len(skipped) > MAX_REPORT_ITEMS:
+        print(f"  ... {len(skipped) - MAX_REPORT_ITEMS} additional skipped runs omitted from log.")
+    print("=========================================\\n", flush=True)
 
 
 def main():
@@ -221,6 +248,18 @@ def main():
         raise GitHubAPIError("No owned repositories were returned. Stopping.")
     print(f"Account: {OWNER}")
     print(f"Owned repositories found: {len(repositories)}")
+    print(
+        f"[PERFORMANCE] Scanning with {MAX_SCAN_WORKERS} workers; "
+        f"deleting with up to {MAX_DELETE_WORKERS} workers.",
+        flush=True,
+    )
+
+    # A delete run needs only one full snapshot: this is the authoritative
+    # snapshot used for the plan and subsequent safety checks.
+    if mode == "dry-run":
+        print("[SCAN] Starting read-only global inventory.", flush=True)
+    else:
+        print("[SAFETY] Starting authoritative global snapshot before deletion.", flush=True)
 
     runs = list_all_runs(repositories)
     keep, deletable, skipped = build_plan(runs)
@@ -231,25 +270,20 @@ def main():
         print("Review this report before running in delete mode.")
         return 0
 
-    print("[SAFETY] Taking a second global snapshot before deletion.", flush=True)
-    fresh_runs = list_all_runs(repositories)
-    fresh_keep, fresh_deletable, fresh_skipped = build_plan(fresh_runs)
-    print_plan(fresh_keep, fresh_deletable, fresh_skipped, len(fresh_runs), len(repositories))
-
     deleted = 0
     skipped_changed = 0
     processed = 0
-    batch = fresh_deletable[:DELETE_BATCH_SIZE]
+    batch = deletable[:DELETE_BATCH_SIZE]
+    total_candidates = len(deletable)
 
-    # Process bounded chunks concurrently. Refresh the global keep-five set
-    # before each chunk, then revalidate each candidate immediately before DELETE.
     for offset in range(0, len(batch), RECHECK_EVERY):
         recent_runs = list_recent_runs(repositories)
         current_keep, _, _ = build_plan(recent_runs)
         current_keep_ids = {(r["repository"], r["id"]) for r in current_keep}
         chunk = batch[offset:offset + RECHECK_EVERY]
         print(
-            f"[SAFETY] Refreshed global keep-five set before candidate {offset + 1}.",
+            f"[SAFETY] Keep-five refreshed; processing candidates "
+            f"{offset + 1}-{offset + len(chunk)}.",
             flush=True,
         )
 
@@ -267,13 +301,13 @@ def main():
                 skipped_changed += 1
             processed += 1
 
-    incomplete = batch_is_incomplete(len(fresh_deletable), processed)
-    print("\n========== RESULT ==========")
+    incomplete = batch_is_incomplete(total_candidates, processed)
+    print("\\n========== RESULT ==========")
     print(f"Deleted workflow runs: {deleted}")
     print(f"Skipped after recheck: {skipped_changed}")
-    print(f"Candidates processed: {processed}/{len(fresh_deletable)}")
+    print(f"Candidates processed: {processed}/{total_candidates}")
     if incomplete:
-        remaining = len(fresh_deletable) - processed
+        remaining = total_candidates - processed
         print(f"[PARTIAL] {remaining} candidates remain outside this batch.")
         print("This workflow will exit with a non-success status. Run a new Dry Run before the next Delete batch.")
     else:
