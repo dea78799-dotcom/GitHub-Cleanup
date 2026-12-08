@@ -1,6 +1,9 @@
 name: GitHub Cleanup
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       mode:
@@ -42,6 +45,7 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Run global cleanup
+        if: github.event_name == 'workflow_dispatch'
         env:
           GITHUB_TOKEN: ${{ secrets.CLEANUP_TOKEN }}
           GITHUB_OWNER: dea78799-dotcom
