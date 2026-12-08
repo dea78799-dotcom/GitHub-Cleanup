@@ -241,6 +241,11 @@ def batch_is_incomplete(total_candidates, processed_candidates):
     return processed_candidates < total_candidates
 
 
+def batch_exit_code(batch_size, processed_candidates):
+    """Return success only when every candidate in this bounded batch was handled."""
+    return 0 if processed_candidates == batch_size else 1
+
+
 def delete_candidate(original, current_keep_ids):
     repository = original["repository"]
     run_id = original["id"]
@@ -368,14 +373,16 @@ def main():
     print(f"Candidates processed: {processed}/{total_candidates}")
     if incomplete:
         remaining = total_candidates - processed
-        print(f"[PARTIAL] {remaining} candidates remain outside this batch.")
-        print("This workflow will exit with a non-success status. Run a new Dry Run before the next Delete batch.")
+        print(f"[PARTIAL SUCCESS] This batch processed {processed} candidates; {remaining} remain for a later batch.")
+        print("The batch limit was reached safely. Run a fresh Dry Run before the next confirmed Delete batch.")
     else:
         print("[COMPLETE] All eligible candidates in this snapshot were processed.")
     print("Actions Cache endpoints were not called.")
     print("Repository files, commits, branches, releases, secrets, variables, and security settings were not modified.")
     print("============================")
-    return 2 if incomplete else 0
+    # Reaching the configured batch cap is a successful bounded operation.
+    # API, permission, and unexpected processing failures still raise and exit non-zero.
+    return batch_exit_code(len(batch), processed)
 
 
 if __name__ == "__main__":
