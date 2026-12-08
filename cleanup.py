@@ -142,9 +142,9 @@ def get_run(repository, run_id):
     return api_request(f"/repos/{repository}/actions/runs/{run_id}")
 
 
-def print_plan(keep, deletable, skipped, total):
+def print_plan(keep, deletable, skipped, total, repository_count):
     print("\n========== GLOBAL CLEANUP PLAN ==========")
-    print(f"Repositories scanned: {len({r['repository'] for r in keep + deletable + skipped})}")
+    print(f"Repositories scanned: {repository_count}")
     print(f"Workflow runs discovered: {total}")
     print(f"Runs to retain globally: {len(keep)}")
     for run in keep:
@@ -179,7 +179,7 @@ def main():
 
     runs = list_all_runs(repositories)
     keep, deletable, skipped = build_plan(runs)
-    print_plan(keep, deletable, skipped, len(runs))
+    print_plan(keep, deletable, skipped, len(runs), len(repositories))
 
     if mode == "dry-run":
         print("[DRY RUN] No workflow runs, logs, artifacts, or caches were changed.")
@@ -190,7 +190,7 @@ def main():
     fresh_runs = list_all_runs(repositories)
     fresh_keep, fresh_deletable, fresh_skipped = build_plan(fresh_runs)
     fresh_keep_ids = {(r["repository"], r["id"]) for r in fresh_keep}
-    print_plan(fresh_keep, fresh_deletable, fresh_skipped, len(fresh_runs))
+    print_plan(fresh_keep, fresh_deletable, fresh_skipped, len(fresh_runs), len(repositories))
 
     deleted = 0
     skipped_changed = 0
