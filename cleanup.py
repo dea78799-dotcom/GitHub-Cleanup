@@ -382,7 +382,7 @@ def main():
     print("============================")
     # Reaching the configured batch cap is a successful bounded operation.
     # API, permission, and unexpected processing failures still raise and exit non-zero.
-    return 0 if processed == len(batch) else 1
+    return batch_exit_code(len(batch), processed)
 
 
 if __name__ == "__main__":
