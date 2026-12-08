@@ -12,7 +12,7 @@ A manually dispatched GitHub Actions utility that keeps the **5 newest workflow 
 - The script never calls Actions cache endpoints. Actions caches are preserved.
 - Repository contents, commits, branches, releases, secrets, variables, and security settings are not modified.
 - The global keep-five set is refreshed every 100 deletion candidates; each candidate is also re-fetched and checked immediately before deletion.
-- Deletion is capped at 1,000 runs per dispatch to stay within GitHub API rate limits. If more candidates remain, run a new Dry Run and then a newly confirmed Delete batch.
+- Deletion is capped at 1,000 candidates per dispatch to stay within GitHub API rate limits. Candidates are processed in chunks of 100 with up to five workers after each global keep-five refresh. If candidates remain beyond the cap, the run is explicitly marked partial and exits non-successfully; run a new Dry Run before another confirmed Delete batch.
 - Any API or permission error stops the run rather than silently treating an incomplete scan as safe.
 
 The global ranking uses each run's `created_at` timestamp, not per-repository counts.
@@ -39,7 +39,7 @@ The token is used only by the workflow at runtime. It is not stored in this repo
    - `mode = delete`
    - `confirmation = DELETE_OLD_RUNS`
 
-Run the cleanup when other repositories' workflows are idle. The script takes a fresh global snapshot before deletion, refreshes the global keep-five set every 100 candidates, and rechecks each candidate's current status immediately before deleting it. Each dispatch deletes at most 1,000 runs; repeat Dry Run and confirmed Delete batches until no candidates remain.
+Run the cleanup when other repositories' workflows are idle. The script takes a fresh global snapshot before deletion, refreshes the global keep-five set every 100 candidates, and rechecks each candidate's current status immediately before deleting it. Each dispatch processes at most 1,000 candidates; up to five candidates are revalidated/deleted concurrently. A capped partial batch exits non-successfully rather than reporting a full cleanup. Repeat Dry Run and confirmed Delete batches until no candidates remain.
 
 ## Scope
 
