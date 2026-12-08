@@ -16,6 +16,8 @@ API_VERSION = "2022-11-28"
 OWNER = os.environ.get("GITHUB_OWNER", "dea78799-dotcom")
 KEEP_COUNT = 5
 PAGE_SIZE = 100
+DELETE_BATCH_SIZE = 1000
+RECHECK_EVERY = 100
 CONFIRM_PHRASE = "DELETE_OLD_RUNS"
 
 
@@ -124,6 +126,28 @@ def list_all_runs(repositories):
     return all_runs
 
 
+def list_recent_runs(repositories):
+    """Fetch the newest 100 runs per repository for inexpensive global keep-set checks."""
+    recent = []
+    query = urlencode({"per_page": PAGE_SIZE, "page": 1})
+    for repository in repositories:
+        payload = api_request(f"/repos/{repository}/actions/runs?{query}")
+        if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
+            raise GitHubAPIError(f"Unexpected response while refreshing recent runs for {repository}.")
+        for run in payload["workflow_runs"]:
+            if not run.get("created_at") or not run.get("id"):
+                raise GitHubAPIError(f"Recent run record missing id/created_at in {repository}.")
+            recent.append({
+                "id": int(run["id"]),
+                "repository": repository,
+                "created_at": run["created_at"],
+                "status": run.get("status", ""),
+                "name": run.get("name") or run.get("display_title") or "Unnamed workflow",
+                "html_url": run.get("html_url", ""),
+            })
+    return recent
+
+
 def run_sort_key(run):
     # ISO-8601 UTC timestamps sort lexicographically; id breaks timestamp ties.
     return (run["created_at"], run["id"])
@@ -194,7 +218,21 @@ def main():
 
     deleted = 0
     skipped_changed = 0
-    for original in fresh_deletable:
+    for index, original in enumerate(fresh_deletable):
+        # Bound API usage: 1,000 deletions require at most about 2,000
+        # per-run requests, leaving room for scans and keep-set refreshes.
+        if deleted >= DELETE_BATCH_SIZE:
+            print(f"[BATCH LIMIT] Reached {DELETE_BATCH_SIZE} deletions. Re-run after reviewing the next Dry Run.")
+            break
+
+        # Refresh the global top-five set every 100 candidates. The newest
+        # 100 runs from each repository are sufficient to determine the global top five.
+        if index % RECHECK_EVERY == 0:
+            recent_runs = list_recent_runs(repositories)
+            current_keep, _, _ = build_plan(recent_runs)
+            current_keep_ids = {(r["repository"], r["id"]) for r in current_keep}
+            print(f"[SAFETY] Refreshed global keep-five set before candidate {index + 1}.", flush=True)
+
         repository = original["repository"]
         run_id = original["id"]
         current = get_run(repository, run_id)
@@ -206,8 +244,8 @@ def main():
             print(f"[SKIP] {repository} #{run_id} is now {current.get('status')!r}.")
             skipped_changed += 1
             continue
-        if (repository, run_id) in fresh_keep_ids:
-            print(f"[SKIP] {repository} #{run_id} is in the global keep-five set.")
+        if (repository, run_id) in current_keep_ids:
+            print(f"[SKIP] {repository} #{run_id} is in the refreshed global keep-five set.")
             skipped_changed += 1
             continue
         if current.get("created_at") != original["created_at"]:
@@ -223,6 +261,8 @@ def main():
     print("\n========== RESULT ==========")
     print(f"Deleted workflow runs: {deleted}")
     print(f"Skipped after recheck: {skipped_changed}")
+    if deleted >= DELETE_BATCH_SIZE:
+        print("More candidates may remain. Run a new Dry Run, then start another confirmed Delete batch.")
     print("Actions Cache endpoints were not called.")
     print("Repository files, commits, branches, releases, secrets, variables, and security settings were not modified.")
     print("============================")
