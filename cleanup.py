@@ -368,14 +368,16 @@ def main():
     print(f"Candidates processed: {processed}/{total_candidates}")
     if incomplete:
         remaining = total_candidates - processed
-        print(f"[PARTIAL] {remaining} candidates remain outside this batch.")
-        print("This workflow will exit with a non-success status. Run a new Dry Run before the next Delete batch.")
+        print(f"[PARTIAL SUCCESS] This batch processed {processed} candidates; {remaining} remain for a later batch.")
+        print("The batch limit was reached safely. Run a fresh Dry Run before the next confirmed Delete batch.")
     else:
         print("[COMPLETE] All eligible candidates in this snapshot were processed.")
     print("Actions Cache endpoints were not called.")
     print("Repository files, commits, branches, releases, secrets, variables, and security settings were not modified.")
     print("============================")
-    return 2 if incomplete else 0
+    # Reaching the configured batch cap is a successful bounded operation.
+    # API, permission, and unexpected processing failures still raise and exit non-zero.
+    return 0 if processed == len(batch) else 1
 
 
 if __name__ == "__main__":
