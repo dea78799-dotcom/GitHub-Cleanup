@@ -7,7 +7,6 @@ import json
 import os
 import sys
 import time
-from datetime import datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -78,11 +77,6 @@ def list_owned_repositories():
         "sort": "full_name",
         "direction": "asc",
     })
-    repositories = paginated_array(
-        lambda page: f"/user/repos?{query}&page={page}",
-        "repositories",
-    ) if False else None
-
     # /user/repos returns a JSON array rather than an object.
     page = 1
     repositories = []
@@ -196,7 +190,6 @@ def main():
     fresh_runs = list_all_runs(repositories)
     fresh_keep, fresh_deletable, fresh_skipped = build_plan(fresh_runs)
     fresh_keep_ids = {(r["repository"], r["id"]) for r in fresh_keep}
-    fresh_candidates = {(r["repository"], r["id"]): r for r in fresh_deletable}
     print_plan(fresh_keep, fresh_deletable, fresh_skipped, len(fresh_runs))
 
     deleted = 0
