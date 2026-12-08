@@ -1,6 +1,6 @@
 import unittest
 
-from cleanup import build_plan
+from cleanup import batch_is_incomplete, build_plan
 
 
 def make_run(run_id, created_at, status="completed", repository="owner/repo"):
@@ -15,6 +15,13 @@ def make_run(run_id, created_at, status="completed", repository="owner/repo"):
 
 
 class CleanupPlanTests(unittest.TestCase):
+    def test_batch_limit_is_reported_as_incomplete_when_candidates_remain(self):
+        self.assertTrue(batch_is_incomplete(3000, 1000))
+        self.assertTrue(batch_is_incomplete(1001, 1000))
+
+    def test_exactly_processed_candidate_count_is_complete(self):
+        self.assertFalse(batch_is_incomplete(1000, 1000))
+        self.assertFalse(batch_is_incomplete(5, 5))
     def test_keeps_five_newest_globally_across_repositories(self):
         runs = [
             make_run(1, "2026-01-01T00:00:00Z", repository="owner/a"),
