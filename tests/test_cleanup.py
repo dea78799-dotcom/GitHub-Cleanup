@@ -22,6 +22,7 @@ class CleanupPlanTests(unittest.TestCase):
     def test_exactly_processed_candidate_count_is_complete(self):
         self.assertFalse(batch_is_incomplete(1000, 1000))
         self.assertFalse(batch_is_incomplete(5, 5))
+
     def test_keeps_five_newest_globally_across_repositories(self):
         runs = [
             make_run(1, "2026-01-01T00:00:00Z", repository="owner/a"),
