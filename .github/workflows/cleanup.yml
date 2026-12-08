@@ -1,0 +1,49 @@
+name: GitHub Cleanup
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Start with dry-run. Select delete only after reviewing a successful dry-run."
+        required: true
+        type: choice
+        default: dry-run
+        options:
+          - dry-run
+          - delete
+      confirmation:
+        description: "Required only for deletion: DELETE_OLD_RUNS"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Scan and clean workflow runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out cleanup code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run global cleanup
+        env:
+          GITHUB_TOKEN: ${{ secrets.CLEANUP_TOKEN }}
+          GITHUB_OWNER: dea78799-dotcom
+          CLEANUP_MODE: ${{ inputs.mode }}
+          CLEANUP_CONFIRMATION: ${{ inputs.confirmation }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python cleanup.py
