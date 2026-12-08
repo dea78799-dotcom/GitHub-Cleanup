@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 import sys
 import time
@@ -18,6 +19,7 @@ KEEP_COUNT = 5
 PAGE_SIZE = 100
 DELETE_BATCH_SIZE = 1000
 RECHECK_EVERY = 100
+MAX_DELETE_WORKERS = 5
 CONFIRM_PHRASE = "DELETE_OLD_RUNS"
 
 
@@ -166,6 +168,26 @@ def get_run(repository, run_id):
     return api_request(f"/repos/{repository}/actions/runs/{run_id}")
 
 
+def batch_is_incomplete(total_candidates, processed_candidates):
+    return processed_candidates < total_candidates
+
+
+def delete_candidate(original, current_keep_ids):
+    repository = original["repository"]
+    run_id = original["id"]
+    current = get_run(repository, run_id)
+    if current is None:
+        return ("skipped", f"[SKIP] {repository} #{run_id} no longer exists.")
+    if current.get("status") != "completed":
+        return ("skipped", f"[SKIP] {repository} #{run_id} is now {current.get('status')!r}.")
+    if (repository, run_id) in current_keep_ids:
+        return ("skipped", f"[SKIP] {repository} #{run_id} is in the refreshed global keep-five set.")
+    if current.get("created_at") != original["created_at"]:
+        return ("skipped", f"[SKIP] {repository} #{run_id} metadata changed; refusing deletion.")
+    api_request(f"/repos/{repository}/actions/runs/{run_id}", method="DELETE")
+    return ("deleted", f"[DELETED] {repository} #{run_id} (associated logs and artifacts removed; caches untouched).")
+
+
 def print_plan(keep, deletable, skipped, total, repository_count):
     print("\n========== GLOBAL CLEANUP PLAN ==========")
     print(f"Repositories scanned: {repository_count}")
@@ -217,55 +239,50 @@ def main():
 
     deleted = 0
     skipped_changed = 0
-    for index, original in enumerate(fresh_deletable):
-        # Bound API usage: 1,000 deletions require at most about 2,000
-        # per-run requests, leaving room for scans and keep-set refreshes.
-        if index >= DELETE_BATCH_SIZE:
-            print(f"[BATCH LIMIT] Processed {DELETE_BATCH_SIZE} candidates. Re-run after reviewing the next Dry Run.")
-            break
+    processed = 0
+    batch = fresh_deletable[:DELETE_BATCH_SIZE]
 
-        # Refresh the global top-five set every 100 candidates. The newest
-        # 100 runs from each repository are sufficient to determine the global top five.
-        if index % RECHECK_EVERY == 0:
-            recent_runs = list_recent_runs(repositories)
-            current_keep, _, _ = build_plan(recent_runs)
-            current_keep_ids = {(r["repository"], r["id"]) for r in current_keep}
-            print(f"[SAFETY] Refreshed global keep-five set before candidate {index + 1}.", flush=True)
+    # Process bounded chunks concurrently. Refresh the global keep-five set
+    # before each chunk, then revalidate each candidate immediately before DELETE.
+    for offset in range(0, len(batch), RECHECK_EVERY):
+        recent_runs = list_recent_runs(repositories)
+        current_keep, _, _ = build_plan(recent_runs)
+        current_keep_ids = {(r["repository"], r["id"]) for r in current_keep}
+        chunk = batch[offset:offset + RECHECK_EVERY]
+        print(
+            f"[SAFETY] Refreshed global keep-five set before candidate {offset + 1}.",
+            flush=True,
+        )
 
-        repository = original["repository"]
-        run_id = original["id"]
-        current = get_run(repository, run_id)
-        if current is None:
-            print(f"[SKIP] {repository} #{run_id} no longer exists.")
-            skipped_changed += 1
-            continue
-        if current.get("status") != "completed":
-            print(f"[SKIP] {repository} #{run_id} is now {current.get('status')!r}.")
-            skipped_changed += 1
-            continue
-        if (repository, run_id) in current_keep_ids:
-            print(f"[SKIP] {repository} #{run_id} is in the refreshed global keep-five set.")
-            skipped_changed += 1
-            continue
-        if current.get("created_at") != original["created_at"]:
-            print(f"[SKIP] {repository} #{run_id} metadata changed; refusing deletion.")
-            skipped_changed += 1
-            continue
+        with ThreadPoolExecutor(max_workers=MAX_DELETE_WORKERS) as executor:
+            results = list(executor.map(
+                lambda candidate: delete_candidate(candidate, current_keep_ids),
+                chunk,
+            ))
 
-        api_request(f"/repos/{repository}/actions/runs/{run_id}", method="DELETE")
-        deleted += 1
-        print(f"[DELETED] {repository} #{run_id} (associated logs and artifacts removed; caches untouched).", flush=True)
-        time.sleep(0.15)
+        for outcome, message in results:
+            print(message, flush=True)
+            if outcome == "deleted":
+                deleted += 1
+            else:
+                skipped_changed += 1
+            processed += 1
 
+    incomplete = batch_is_incomplete(len(fresh_deletable), processed)
     print("\n========== RESULT ==========")
     print(f"Deleted workflow runs: {deleted}")
     print(f"Skipped after recheck: {skipped_changed}")
-    if len(fresh_deletable) > DELETE_BATCH_SIZE:
-        print("More candidates may remain. Run a new Dry Run, then start another confirmed Delete batch.")
+    print(f"Candidates processed: {processed}/{len(fresh_deletable)}")
+    if incomplete:
+        remaining = len(fresh_deletable) - processed
+        print(f"[PARTIAL] {remaining} candidates remain outside this batch.")
+        print("This workflow will exit with a non-success status. Run a new Dry Run before the next Delete batch.")
+    else:
+        print("[COMPLETE] All eligible candidates in this snapshot were processed.")
     print("Actions Cache endpoints were not called.")
     print("Repository files, commits, branches, releases, secrets, variables, and security settings were not modified.")
     print("============================")
-    return 0
+    return 2 if incomplete else 0
 
 
 if __name__ == "__main__":
