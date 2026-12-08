@@ -241,6 +241,11 @@ def batch_is_incomplete(total_candidates, processed_candidates):
     return processed_candidates < total_candidates
 
 
+def batch_exit_code(batch_size, processed_candidates):
+    """Return success only when every candidate in this bounded batch was handled."""
+    return 0 if processed_candidates == batch_size else 1
+
+
 def delete_candidate(original, current_keep_ids):
     repository = original["repository"]
     run_id = original["id"]
