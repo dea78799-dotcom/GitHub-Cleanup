@@ -13,7 +13,7 @@ A manually dispatched GitHub Actions utility that keeps the **5 newest workflow 
 - Repository contents, commits, branches, releases, secrets, variables, and security settings are not modified.
 - The global keep-five set is refreshed every 100 deletion candidates; each candidate is also re-fetched and checked immediately before deletion.
 - Repository workflow runs are scanned concurrently with 8 workers; global keep-set refreshes also use 8 workers.
-- Deletion is capped at 1,000 candidates per dispatch. Candidates are revalidated/deleted concurrently with up to 10 workers after each global keep-five refresh. If candidates remain beyond the cap, the run is explicitly marked partial and exits non-successfully; run a new Dry Run before another confirmed Delete batch.
+- Deletion is capped at 1,000 candidates per dispatch. Candidates are revalidated/deleted concurrently with up to 5 workers after each global keep-five refresh. If candidates remain beyond the cap, the run is explicitly marked partial and exits non-successfully; run a new Dry Run before another confirmed Delete batch.
 - A Delete dispatch takes one authoritative full snapshot instead of performing two consecutive full scans. Reports show a limited sample of candidates, not thousands of individual log lines.
 - Any API or permission error stops the run rather than silently treating an incomplete scan as safe.
 
@@ -41,7 +41,7 @@ The token is used only by the workflow at runtime. It is not stored in this repo
    - `mode = delete`
    - `confirmation = DELETE_OLD_RUNS`
 
-Run the cleanup when other repositories' workflows are idle. The script takes one authoritative global snapshot before deletion, scans repositories concurrently with eight workers, refreshes the global keep-five set every 100 candidates, and rechecks each candidate's current status immediately before deleting it. Each dispatch processes at most 1,000 candidates; up to ten candidates are revalidated/deleted concurrently. A capped partial batch exits non-successfully rather than reporting a full cleanup. Repeat Dry Run and confirmed Delete batches until no candidates remain.
+Run the cleanup when other repositories' workflows are idle. The script takes one authoritative global snapshot before deletion, scans repositories concurrently with eight workers, refreshes the global keep-five set every 100 candidates, and rechecks each candidate's current status immediately before deleting it. Each dispatch processes at most 1,000 candidates; up to five candidates are revalidated/deleted concurrently. A capped partial batch exits non-successfully rather than reporting a full cleanup. Repeat Dry Run and confirmed Delete batches until no candidates remain.
 
 ## Scope
 
