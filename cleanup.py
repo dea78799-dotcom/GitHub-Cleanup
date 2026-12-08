@@ -20,7 +20,7 @@ PAGE_SIZE = 100
 DELETE_BATCH_SIZE = 1000
 RECHECK_EVERY = 100
 MAX_SCAN_WORKERS = 8
-MAX_DELETE_WORKERS = 10
+MAX_DELETE_WORKERS = 5
 MAX_REPORT_ITEMS = 20
 CONFIRM_PHRASE = "DELETE_OLD_RUNS"
 
@@ -44,19 +44,66 @@ def api_request(path: str, method: str = "GET"):
             "User-Agent": "GitHub-Cleanup/1.0",
         },
     )
-    try:
-        with urlopen(request, timeout=45) as response:
-            if response.status == 204:
-                return None
-            body = response.read().decode("utf-8")
-            return json.loads(body) if body else None
-    except HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:500]
-        if method == "GET" and exc.code == 404:
-            raise GitHubAPIError(f"GitHub returned 404 for {path}; refusing an incomplete scan.") from exc
-        raise GitHubAPIError(f"GitHub API {method} {path} failed ({exc.code}): {detail}") from exc
-    except (URLError, TimeoutError) as exc:
-        raise GitHubAPIError(f"Network error for {method} {path}: {exc}") from exc
+    for attempt in range(6):
+        try:
+            with urlopen(request, timeout=45) as response:
+                if response.status == 204:
+                    return None
+                body = response.read().decode("utf-8")
+                return json.loads(body) if body else None
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:500]
+            message = detail.lower()
+            rate_limited = exc.code in (403, 429) and (
+                "rate limit" in message or "secondary rate" in message
+            )
+            transient = exc.code in (500, 502, 503, 504)
+            if rate_limited and attempt < 5:
+                retry_after = exc.headers.get("Retry-After")
+                reset_at = exc.headers.get("X-RateLimit-Reset")
+                remaining = exc.headers.get("X-RateLimit-Remaining")
+                if retry_after:
+                    delay = max(1, int(retry_after))
+                elif remaining == "0" and reset_at:
+                    delay = max(1, int(reset_at) - int(time.time()) + 2)
+                else:
+                    delay = min(120, 15 * (2 ** attempt))
+                if delay >= 2400:
+                    raise GitHubAPIError(
+                        f"GitHub API rate limit is still active for about {delay}s. "
+                        "Stopped safely; wait for the limit to reset, then run a fresh Dry Run."
+                    ) from exc
+                print(
+                    f"[RATE LIMIT] GitHub throttled {method} {path}; "
+                    f"waiting {delay}s before retry {attempt + 1}/5.",
+                    flush=True,
+                )
+                time.sleep(delay)
+                continue
+            if transient and attempt < 5:
+                delay = min(30, 2 ** (attempt + 1))
+                print(
+                    f"[API RETRY] GitHub returned HTTP {exc.code} for {method} {path}; "
+                    f"retrying in {delay}s ({attempt + 1}/5).",
+                    flush=True,
+                )
+                time.sleep(delay)
+                continue
+            if method == "GET" and exc.code == 404:
+                raise GitHubAPIError(f"GitHub returned 404 for {path}; refusing an incomplete scan.") from exc
+            raise GitHubAPIError(f"GitHub API {method} {path} failed ({exc.code}): {detail}") from exc
+        except (URLError, TimeoutError) as exc:
+            if attempt < 5:
+                delay = min(30, 2 ** (attempt + 1))
+                print(
+                    f"[NETWORK RETRY] {method} {path}; retrying in {delay}s "
+                    f"({attempt + 1}/5).",
+                    flush=True,
+                )
+                time.sleep(delay)
+                continue
+            raise GitHubAPIError(f"Network error for {method} {path}: {exc}") from exc
+    raise GitHubAPIError(f"Request retry limit reached for {method} {path}.")
 
 
 def paginated_array(path_builder, array_key: str):
