@@ -7,7 +7,6 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 import os
 import sys
-import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
