@@ -1,6 +1,8 @@
 name: GitHub Cleanup
 
 on:
+  schedule:
+    - cron: "0 */5 * * *"
   push:
     branches:
       - main
@@ -48,10 +50,10 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Run global cleanup
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         env:
           GITHUB_TOKEN: ${{ secrets.CLEANUP_TOKEN }}
           GITHUB_OWNER: dea78799-dotcom
-          CLEANUP_MODE: ${{ inputs.mode }}
+          CLEANUP_MODE: ${{ github.event_name == 'schedule' && 'scheduled-delete' || inputs.mode }}
           CLEANUP_CONFIRMATION: ${{ inputs.confirmation }}
         run: python cleanup.py

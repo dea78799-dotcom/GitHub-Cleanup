@@ -1,6 +1,10 @@
+import os
 import unittest
+from io import BytesIO
+from urllib.error import HTTPError
+from unittest.mock import patch
 
-from cleanup import batch_exit_code, batch_is_incomplete, build_plan
+from cleanup import GitHubAPIError, api_request, batch_exit_code, batch_is_incomplete, build_plan, delete_candidate, get_run
 
 
 def make_run(run_id, created_at, status="completed", repository="owner/repo"):
@@ -15,6 +19,51 @@ def make_run(run_id, created_at, status="completed", repository="owner/repo"):
 
 
 class CleanupPlanTests(unittest.TestCase):
+    def test_scoped_404_returns_none_only_when_explicitly_allowed(self):
+        error = HTTPError(
+            "https://api.github.com/repos/owner/repo/actions/runs/1",
+            404,
+            "Not Found",
+            {},
+            BytesIO(b'{"message":"Not Found"}'),
+        )
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}):
+            with patch("cleanup.urlopen", side_effect=error):
+                self.assertIsNone(
+                    api_request("/repos/owner/repo/actions/runs/1", allow_not_found=True)
+                )
+
+    def test_unexpected_404_remains_fatal_for_full_scans(self):
+        error = HTTPError(
+            "https://api.github.com/repos/owner/repo/actions/runs",
+            404,
+            "Not Found",
+            {},
+            BytesIO(b'{"message":"Not Found"}'),
+        )
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}):
+            with patch("cleanup.urlopen", side_effect=error):
+                with self.assertRaises(GitHubAPIError):
+                    api_request("/repos/owner/repo/actions/runs")
+
+    def test_missing_candidate_is_skipped_without_failing_batch(self):
+        candidate = make_run(123, "2026-01-01T00:00:00Z")
+        with patch("cleanup.api_request", return_value=None) as request:
+            result = delete_candidate(candidate, set())
+        self.assertEqual(result[0], "skipped")
+        self.assertIn("no longer exists", result[1])
+        request.assert_called_once_with(
+            "/repos/owner/repo/actions/runs/123", allow_not_found=True
+        )
+
+    def test_candidate_recheck_uses_scoped_not_found_handling(self):
+        with patch("cleanup.api_request", return_value=None) as request:
+            self.assertIsNone(get_run("owner/repo", 456))
+        request.assert_called_once_with(
+            "/repos/owner/repo/actions/runs/456", allow_not_found=True
+        )
+
+
     def test_batch_limit_is_reported_as_incomplete_when_candidates_remain(self):
         self.assertTrue(batch_is_incomplete(3000, 1000))
         self.assertTrue(batch_is_incomplete(1001, 1000))
