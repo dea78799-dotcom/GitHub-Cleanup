@@ -29,7 +29,7 @@ class GitHubAPIError(RuntimeError):
     pass
 
 
-def api_request(path: str, method: str = "GET"):
+def api_request(path: str, method: str = "GET", allow_not_found: bool = False):
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if not token:
         raise GitHubAPIError("Missing GITHUB_TOKEN. Add the CLEANUP_TOKEN repository secret.")
@@ -90,6 +90,8 @@ def api_request(path: str, method: str = "GET"):
                 time.sleep(delay)
                 continue
             if method == "GET" and exc.code == 404:
+                if allow_not_found:
+                    return None
                 raise GitHubAPIError(f"GitHub returned 404 for {path}; refusing an incomplete scan.") from exc
             raise GitHubAPIError(f"GitHub API {method} {path} failed ({exc.code}): {detail}") from exc
         except (URLError, TimeoutError) as exc:
@@ -234,7 +236,9 @@ def build_plan(runs):
 
 
 def get_run(repository, run_id):
-    return api_request(f"/repos/{repository}/actions/runs/{run_id}")
+    # A 404 here means this individual candidate disappeared after the inventory scan.
+    # This is safe to skip; 404s during repository-wide scans remain fatal.
+    return api_request(f"/repos/{repository}/actions/runs/{run_id}", allow_not_found=True)
 
 
 def batch_is_incomplete(total_candidates, processed_candidates):
@@ -285,8 +289,8 @@ def print_plan(keep, deletable, skipped, total, repository_count):
 def main():
     mode = os.environ.get("CLEANUP_MODE", "dry-run").strip().lower()
     confirmation = os.environ.get("CLEANUP_CONFIRMATION", "").strip()
-    if mode not in {"dry-run", "delete"}:
-        raise GitHubAPIError("Invalid CLEANUP_MODE. Use dry-run or delete.")
+    if mode not in {"dry-run", "delete", "scheduled-delete"}:
+        raise GitHubAPIError("Invalid CLEANUP_MODE. Use dry-run, delete, or scheduled-delete.")
     if mode == "delete" and confirmation != CONFIRM_PHRASE:
         raise GitHubAPIError(f"Deletion blocked. Set confirmation exactly to {CONFIRM_PHRASE}.")
 
@@ -310,6 +314,9 @@ def main():
     # snapshot used for the plan and subsequent safety checks.
     if mode == "dry-run":
         print("[SCAN] Starting read-only global inventory.", flush=True)
+    elif mode == "scheduled-delete":
+        print("[SCHEDULED] Authorized by the recurring GitHub Actions schedule.", flush=True)
+        print("[SAFETY] Starting authoritative global snapshot before scheduled deletion.", flush=True)
     else:
         print("[SAFETY] Starting authoritative global snapshot before deletion.", flush=True)
 
@@ -320,6 +327,11 @@ def main():
     if mode == "dry-run":
         print("[DRY RUN] No workflow runs, logs, artifacts, or caches were changed.")
         print("Review this report before running in delete mode.")
+        return 0
+
+    if not deletable:
+        print("[NO WORK] No eligible completed workflow runs remain.")
+        print("Actions Cache endpoints were not called.")
         return 0
 
     deleted = 0
@@ -374,7 +386,7 @@ def main():
     if incomplete:
         remaining = total_candidates - processed
         print(f"[PARTIAL SUCCESS] This batch processed {processed} candidates; {remaining} remain for a later batch.")
-        print("The batch limit was reached safely. Run a fresh Dry Run before the next confirmed Delete batch.")
+        print("The batch limit was reached safely. A later scheduled run will take a fresh global snapshot before continuing.")
     else:
         print("[COMPLETE] All eligible candidates in this snapshot were processed.")
     print("Actions Cache endpoints were not called.")
